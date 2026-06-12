@@ -1152,6 +1152,11 @@ def setup_chat_routes(
                 _answered_by = None  # set if the selected model failed and a fallback answered
                 _requested_model = sess.model
                 _actual_model = None
+                # Sanitized canonical body from agent_loop's metrics event. On an
+                # agentic turn the raw delta accumulation still carries the
+                # quarantined pre-tool prose (#3992); the saved/replayed/exported
+                # body must use this instead of full_response.
+                _clean_body = None
                 try:
                     from src.settings import get_setting
                     from src.agent_tools import MAX_AGENT_ROUNDS as _DEFAULT_ROUNDS
@@ -1227,6 +1232,10 @@ def setup_chat_routes(
                                     yield f'data: {json.dumps(data)}\n\n'
                                 elif data.get("type") == "metrics":
                                     last_metrics = data.get("data", {})
+                                    # Pull the sanitized body out of the metrics
+                                    # payload — it's for persistence only, not the
+                                    # client, and shouldn't bloat the SSE.
+                                    _clean_body = last_metrics.pop("clean_response", None) or _clean_body
                                     _reported_model = last_metrics.get("model")
                                     last_metrics["requested_model"] = last_metrics.get("requested_model") or _requested_model
                                     last_metrics["model"] = _reported_model or _actual_model or _answered_by or _requested_model
@@ -1237,8 +1246,12 @@ def setup_chat_routes(
                             yield chunk
                         elif chunk == "data: [DONE]\n\n":
                             if full_response:
+                                # Persist/replay/export the sanitized body when the
+                                # agent loop emitted one (#3992); fall back to the
+                                # raw accumulation for non-agentic or empty cases.
+                                _save_body = _clean_body or full_response
                                 _saved_id = save_assistant_response(
-                                    sess, session_manager, session, full_response, last_metrics,
+                                    sess, session_manager, session, _save_body, last_metrics,
                                     character_name=ctx.preset.character_name,
                                     web_sources=web_sources,
                                     rag_sources=ctx.rag_sources,
@@ -1248,7 +1261,7 @@ def setup_chat_routes(
                                 if _saved_id:
                                     yield f'data: {json.dumps({"type": "message_saved", "id": _saved_id})}\n\n'
                                 run_post_response_tasks(
-                                    sess, session_manager, session, message, full_response,
+                                    sess, session_manager, session, message, _save_body,
                                     last_metrics, ctx.uprefs, memory_manager, memory_vector, webhook_manager,
                                     incognito=incognito, compare_mode=compare_mode,
                                     character_name=ctx.preset.character_name,
