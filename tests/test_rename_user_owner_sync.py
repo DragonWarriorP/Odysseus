@@ -467,6 +467,23 @@ def test_rename_updates_upload_metadata_owner(rename_endpoint):
     assert handler.resolve_upload(upload_id, owner="alice") is None
 
 
+def test_rename_survives_upload_handler_failure(rename_endpoint):
+    """A broken uploads index must not abort the rest of the rename sweep."""
+    endpoint, _am, tmp_path = rename_endpoint
+
+    def _boom(_old, _new):
+        raise RuntimeError("uploads.json unreadable")
+
+    res = asyncio.run(
+        endpoint(
+            "alice",
+            SimpleNamespace(username="alice2"),
+            _request(tmp_path, upload_handler=SimpleNamespace(rename_owner=_boom)),
+        )
+    )
+    assert res["ok"] is True
+
+
 # ---------------------------------------------------------------------------
 # 5. Skills (SKILL.md frontmatter + _usage.json sidecar)
 # ---------------------------------------------------------------------------
